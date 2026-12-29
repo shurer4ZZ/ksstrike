@@ -1,0 +1,23 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: CommonLibSSE-NG
+        run: git clone --depth 1 --branch v16.7.0 --recurse-submodules https://github.com/alandtse/CommonLibVR extern/CommonLibSSE-NG
+      - name: vcpkg
+        run: |
+          git clone https://github.com/microsoft/vcpkg C:\vcpkg-kc
+          C:\vcpkg-kc\bootstrap-vcpkg.bat
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg-kc/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Package
+        run: copy build\Release\KCStrikes.dll dist\SKSE\Plugins\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KCStrikes
+          path: dist
