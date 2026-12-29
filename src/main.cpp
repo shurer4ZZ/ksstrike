@@ -14,15 +14,20 @@ namespace
 
 	TDM_API::IVTDM1* tdm = nullptr;
 
-	Phase            phase = Phase::kWatch;
-	float            now = 0.f, phaseEnd = 0.f;
-	RE::ActorHandle  target;
-	bool             targetWasAttacking = false;
-	int              wanted = kNone;
-	float            releasedAt = -1.f;  // когда игрок отпустил силовую атаку
-	float            swingMult = 0.f;    // множитель текущего замаха (для двух клинков)
-	RE::ActorHandle  swingVictim;
-	std::mt19937     rng{ std::random_device{}() };
+	struct Enemy
+	{
+		Phase phase = Phase::kWatch;
+		float end = 0.f;  // конец окна или паузы
+		int   wanted = kNone;
+		bool  wasAttacking = false;
+	};
+
+	std::unordered_map<std::uint32_t, Enemy> enemies;  // у каждого врага свой счётчик
+	float           now = 0.f;
+	float           releasedAt = -1.f;  // когда игрок отпустил силовую атаку
+	float           swingMult = 0.f;    // множитель текущего замаха (для двух клинков)
+	RE::ActorHandle swingVictim;
+	std::mt19937    rng{ std::random_device{}() };
 
 	float ReadFloat(const char* a_key, float a_def)
 	{
@@ -80,20 +85,31 @@ namespace
 
 	void Reset()
 	{
-		phase = Phase::kWatch;
-		target = {};
+		enemies.clear();
 		swingVictim = {};
-		targetWasAttacking = false;
 		releasedAt = -1.f;
 		swingMult = 0.f;
 		Hide();
 	}
 
-	void StartCooldown()
+	void StartCooldown(Enemy& a_enemy)
 	{
-		phase = Phase::kCooldown;
-		phaseEnd = now + cfg.cooldown;
-		Hide();
+		a_enemy.phase = Phase::kCooldown;
+		a_enemy.end = now + cfg.cooldown;
+	}
+
+	// Таймеры идут у всех врагов, даже если захват сейчас на другом
+	void UpdateTimers(std::uint32_t a_current)
+	{
+		for (auto it = enemies.begin(); it != enemies.end();) {
+			auto& e = it->second;
+			if (e.phase == Phase::kWindow && now > e.end && !(releasedAt >= 0.f && releasedAt <= e.end)) {
+				StartCooldown(e);
+			}
+			const bool paused = e.phase == Phase::kCooldown && now >= e.end;
+			const bool idle = e.phase == Phase::kWatch && it->first != a_current;
+			it = paused || idle ? enemies.erase(it) : std::next(it);
+		}
 	}
 
 	bool Project(RE::Actor* a_actor)
@@ -132,58 +148,34 @@ namespace
 			}
 		}
 
-		if (!tdm || !tdm->GetTargetLockState()) {
-			if (phase == Phase::kWindow) {
-				StartCooldown();
-			}
-			targetWasAttacking = false;
-		}
-		if (phase == Phase::kCooldown && now >= phaseEnd) {
-			phase = Phase::kWatch;
-		}
-		if (!tdm || !tdm->GetTargetLockState()) {
-			return;
-		}
-
-		const auto handle = tdm->GetCurrentTarget();
+		const bool locked = tdm && tdm->GetTargetLockState();
+		const auto handle = locked ? tdm->GetCurrentTarget() : RE::ActorHandle{};
 		const auto actor = handle.get();
-		if (handle != target) {
-			if (phase == Phase::kWindow) {
-				StartCooldown();
-			}
-			target = handle;
-			targetWasAttacking = false;
-		}
-		if (!actor || actor->IsDead()) {
-			if (phase == Phase::kWindow) {
-				StartCooldown();
-			}
-			return;
-		}
+		const bool alive = actor && !actor->IsDead();
+		const auto key = alive ? handle.native_handle() : 0u;
 
-		const bool attacking = IsMeleeAttacking(actor.get());
-
-		if (phase == Phase::kWatch && targetWasAttacking && !attacking) {
-			phase = Phase::kWindow;
-			phaseEnd = now + cfg.window;
-			wanted = std::uniform_int_distribution<int>(kUp, kCenter)(rng);
-			if (cfg.log) logger::info("Окно открыто, направление {}", wanted);
-		}
-		targetWasAttacking = attacking;
-
-		if (phase != Phase::kWindow) {
-			return;
-		}
-		if (now > phaseEnd) {
+		UpdateTimers(key);
+		if (!alive) {
 			Hide();
-			// Удар отпущен вовремя, но ещё не долетел: ждём его
-			if (!(releasedAt >= 0.f && releasedAt <= phaseEnd)) {
-				StartCooldown();
-			}
 			return;
 		}
-		Shared::timeLeft = (phaseEnd - now) / cfg.window;
-		Shared::arrow = Project(actor.get()) ? wanted : -1;
+
+		auto&      enemy = enemies[key];
+		const bool attacking = IsMeleeAttacking(actor.get());
+		if (enemy.phase == Phase::kWatch && enemy.wasAttacking && !attacking) {
+			enemy.phase = Phase::kWindow;
+			enemy.end = now + cfg.window;
+			enemy.wanted = std::uniform_int_distribution<int>(kUp, kCenter)(rng);
+			if (cfg.log) logger::info("Окно для {}: направление {}", actor->GetName(), enemy.wanted);
+		}
+		enemy.wasAttacking = attacking;
+
+		if (enemy.phase != Phase::kWindow || now > enemy.end) {
+			Hide();
+			return;
+		}
+		Shared::timeLeft = (enemy.end - now) / cfg.window;
+		Shared::arrow = Project(actor.get()) ? enemy.wanted : -1;
 	}
 
 	float MultiplierFor(RE::Actor* a_victim, const RE::HitData& a_hit)
@@ -198,19 +190,22 @@ namespace
 		if (swingMult > 0.f && victim == swingVictim) {
 			return swingMult;  // второй клинок того же замаха
 		}
-		if (phase != Phase::kWindow || victim != target) return 1.f;
+		const auto it = enemies.find(victim.native_handle());
+		if (it == enemies.end() || it->second.phase != Phase::kWindow) return 1.f;
+		auto& enemy = it->second;
 
 		const float released = releasedAt >= 0.f ? releasedAt : now;
-		if (released > phaseEnd) return 1.f;
+		if (released > enemy.end) return 1.f;
 
 		const auto* data = a_hit.attackData.get();
 		const int   dir = DirectionOf(data);
-		if (cfg.log) logger::info("Силовая: {} -> {}, нужно {}", data ? data->event.c_str() : "?", dir, wanted);
+		if (cfg.log) logger::info("Силовая: {} -> {}, нужно {}", data ? data->event.c_str() : "?", dir, enemy.wanted);
 		if (dir == kNone) return 1.f;
 
-		swingMult = dir == wanted ? cfg.bonus : cfg.penalty;
+		swingMult = dir == enemy.wanted ? cfg.bonus : cfg.penalty;
 		swingVictim = victim;
-		StartCooldown();
+		StartCooldown(enemy);
+		Hide();
 		return swingMult;
 	}
 
@@ -277,7 +272,7 @@ namespace
 }
 
 SKSEPluginInfo(
-	.Version = { 0, 1, 0, 0 },
+	.Version = { 0, 2, 0, 0 },
 	.Name = "KCStrikes",
 	.Author = "KCStrikes",
 	.StructCompatibility = SKSE::StructCompatibility::Independent,

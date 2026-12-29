@@ -4,5 +4,6 @@
 #include <Windows.h>
 #include <atomic>
 #include <random>
+#include <unordered_map>
 
 namespace logger = SKSE::log;

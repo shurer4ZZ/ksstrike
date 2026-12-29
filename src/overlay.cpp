@@ -43,27 +43,48 @@ namespace
 		auto*        list = ImGui::GetBackgroundDrawList();
 		const float  s = Shared::size * io.DisplaySize.y / 1080.f;
 		const ImVec2 c{ Shared::x * io.DisplaySize.x, Shared::y * io.DisplaySize.y };
-		const ImU32  on = IM_COL32(255, 196, 40, 255);
-		const ImU32  off = IM_COL32(200, 200, 200, 90);
-		const ImU32  edge = IM_COL32(0, 0, 0, 200);
+
+		// Палитра интерфейса Skyrim: серебро и тонкая тёмная обводка
+		const ImU32 bright = IM_COL32(244, 240, 228, 255);
+		const ImU32 dim = IM_COL32(170, 170, 165, 85);
+		const ImU32 edge = IM_COL32(10, 10, 10, 210);
+		const ImU32 glow = IM_COL32(255, 248, 225, 40);
 
 		// Порядок: верх, низ, лево, право
 		const ImVec2 dirs[4] = { { 0, -1 }, { 0, 1 }, { -1, 0 }, { 1, 0 } };
 		for (int i = 0; i < 4; ++i) {
-			const ImVec2 d = dirs[i], n{ -d.y, d.x };
-			const ImVec2 tip{ c.x + d.x * s * 2.4f, c.y + d.y * s * 2.4f };
-			const ImVec2 base{ c.x + d.x * s * 1.3f, c.y + d.y * s * 1.3f };
-			const ImVec2 a{ base.x + n.x * s * 0.7f, base.y + n.y * s * 0.7f };
-			const ImVec2 b{ base.x - n.x * s * 0.7f, base.y - n.y * s * 0.7f };
-			list->AddTriangleFilled(tip, a, b, i == arrow ? on : off);
-			list->AddTriangle(tip, a, b, edge, 2.f);
+			const ImVec2 d = dirs[i];
+			const auto   at = [&](float along, float side) {
+				return ImVec2{ c.x + (d.x * along - d.y * side) * s, c.y + (d.y * along + d.x * side) * s };
+			};
+			// Наконечник с вырезом, как метки компаса
+			const ImVec2 p[4] = { at(2.4f, 0.f), at(1.15f, 0.55f), at(1.45f, 0.f), at(1.15f, -0.55f) };
+			if (i == arrow) {
+				list->AddPolyline(p, 4, glow, ImDrawFlags_Closed, s * 0.45f);
+				list->AddPolyline(p, 4, glow, ImDrawFlags_Closed, s * 0.25f);
+			}
+			list->AddTriangleFilled(p[0], p[1], p[2], i == arrow ? bright : dim);
+			list->AddTriangleFilled(p[0], p[2], p[3], i == arrow ? bright : dim);
+			list->AddPolyline(p, 4, edge, ImDrawFlags_Closed, 1.5f);
 		}
-		list->AddCircleFilled(c, s * 0.55f, arrow == 4 ? on : off);
-		list->AddCircle(c, s * 0.55f, edge, 0, 2.f);
 
-		// Полоска оставшегося времени
-		const float w = s * 2.f, top = c.y + s * 2.8f;
-		list->AddRectFilled({ c.x - w, top }, { c.x - w + 2.f * w * Shared::timeLeft, top + s * 0.18f }, on);
+		// Центр: ромб
+		const float  r = s * 0.6f;
+		const ImVec2 q[4] = { { c.x, c.y - r }, { c.x + r, c.y }, { c.x, c.y + r }, { c.x - r, c.y } };
+		if (arrow == 4) {
+			list->AddPolyline(q, 4, glow, ImDrawFlags_Closed, s * 0.45f);
+			list->AddPolyline(q, 4, glow, ImDrawFlags_Closed, s * 0.25f);
+		}
+		list->AddConvexPolyFilled(q, 4, arrow == 4 ? bright : dim);
+		list->AddPolyline(q, 4, edge, ImDrawFlags_Closed, 1.5f);
+
+		// Тонкая полоска времени сходится к середине, как шкалы здоровья
+		const float w = s * 2.f * Shared::timeLeft, y = c.y + s * 2.85f, h = s * 0.08f;
+		list->AddRectFilled({ c.x - w - 1.f, y - h - 1.f }, { c.x + w + 1.f, y + h + 1.f }, edge);
+		list->AddRectFilled({ c.x - w, y - h }, { c.x + w, y + h }, bright);
+		for (const float x : { c.x - s * 2.15f, c.x + s * 2.15f }) {
+			list->AddQuadFilled({ x, y - s * 0.22f }, { x + s * 0.14f, y }, { x, y + s * 0.22f }, { x - s * 0.14f, y }, bright);
+		}
 
 		ImGui::Render();
 		ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
